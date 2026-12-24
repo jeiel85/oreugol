@@ -31,6 +31,8 @@ class Speaker : Player {
     @Volatile private var behind = 0.0
     @Volatile private var strip: Strip? = null
     @Volatile private var begun = 0L
+    /** Set when the phone gave no way to play, or took it away: the strip then goes round by the clock, without a sound, so that the toy does not stand dead. */
+    @Volatile private var mute = false
 
     private val thread = thread(name = "box") {
         // Sound first, so that it does not stutter while the screen is busy. A phone that will not have it still plays.
@@ -54,14 +56,18 @@ class Speaker : Player {
                         if (!alive) break
                         track.play()
                     }
-                    box.render(part); if (track.write(part, 0, part.size) < 0) break   // waits while the phone still has enough to say
+                    box.render(part)
+                    val written = track.write(part, 0, part.size)   // waits while the phone still has enough to say
+                    if (written < 0) { Log.w("Oreugol", "no sound: the phone stopped taking it ($written)"); mute = true; break }
                 }
             } finally { track.release() }
-        } catch (e: RuntimeException) { Log.w("Oreugol", "no sound: the phone gave no way to play", e) }
+        } catch (e: RuntimeException) { Log.w("Oreugol", "no sound: the phone gave no way to play", e); mute = true }
     }
 
     override val place: Float get() {
-        val heard = box.place; val s = strip ?: return -1f
+        val s = strip ?: return -1f
+        if (mute) return around(((System.nanoTime() - begun) / 1e9 * SPEEDS[s.speed]).toFloat())
+        val heard = box.place
         if (heard < 0f) return -1f
         // Held back by what is still waiting to be heard; in the first moment after the start, the first step.
         val at = heard - behind * SPEEDS[s.speed]

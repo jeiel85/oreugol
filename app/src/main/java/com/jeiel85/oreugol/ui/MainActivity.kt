@@ -14,7 +14,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -138,10 +141,14 @@ fun Table(book: Book, player: Player, pauses: Int, save: () -> Unit, open: Strin
                     val push = rememberScrollableState { by -> top = around(top - by / (36 * d)); by }
                     Canvas(Modifier.fillMaxSize().scrollable(push, Orientation.Vertical, enabled = !playing)
                         .pointerInput(book.current) {
-                            detectTapGestures { at ->
-                                val (step, note) = Sheet(size.width.toFloat(), size.height.toFloat(), d).pin(at, top) ?: return@detectTapGestures
+                            awaitEachGesture {
+                                // The place is the one under the finger as it comes down (the paper may be moving). It counts only if the finger lifts where it came down:
+                                // a stroke along the paper or across it is no tap.
+                                val down = awaitFirstDown(); val spot = Sheet(size.width.toFloat(), size.height.toFloat(), d).pin(down.position, top)
+                                val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                                if (spot == null || (up.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
                                 // A pin set while the box stands is heard at once; while it plays, when it comes round.
-                                if (strip.toggle(step, note) && !playing) strike(note)
+                                if (strip.toggle(spot.first, spot.second) && !playing) strike(spot.second)
                                 edits++; save()
                             }
                         }) {
@@ -195,9 +202,11 @@ fun Table(book: Book, player: Player, pauses: Int, save: () -> Unit, open: Strin
             }
         }
         val wind: @Composable () -> Unit = {
-            Box(Modifier.size(68.dp).semantics(mergeDescendants = true) { contentDescription = if (playing) "멈추기" else "연주하기" }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(68.dp), contentAlignment = Alignment.Center) {
+                // (The name is on the thing that is pressed: a name on the box around it would be read apart from the button.)
                 Box(Modifier.fillMaxSize().clip(CircleShape).background(PAPER.copy(alpha = .7f)).border(1.dp, INK.copy(alpha = .18f), CircleShape)
-                    .clickable(role = Role.Button) { if (playing) stop() else { player.start(strip); top = 0f; playing = true } }, contentAlignment = Alignment.Center) {
+                    .clickable(role = Role.Button) { if (playing) stop() else { player.start(strip); top = 0f; playing = true } }
+                    .semantics { contentDescription = if (playing) "멈추기" else "연주하기" }, contentAlignment = Alignment.Center) {
                     // The key turns about its stem as the paper goes by, also when the paper is pushed by hand.
                     Image(key, null, Modifier.size(46.dp).graphicsLayer { rotationY = top * 45f; cameraDistance = 14f * density })
                 }

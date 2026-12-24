@@ -7,6 +7,7 @@ Whether it sounds cannot be heard from here: the script checks that the app has 
 and that the paper moves while it plays (two screenshots differ) and stands when it does not.
 """
 import re, subprocess, sys, time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 DEBUG, RELEASE, OUT = sys.argv[1], sys.argv[2], Path(sys.argv[3])
@@ -52,6 +53,17 @@ def box(words, xml=None):
 def find(words, xml=None):
     b = box(words, xml); return ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) if b else None
 def named(words, xml=None): return node(words, xml) is not None
+def holder(words, mark, xml=None):
+    """The thing with mark="true" (selected, checked, checkable) that says these words or holds what says them, or None.
+    (Where a thing that can be chosen has its words on a part inside it, the mark is on the thing and the words on the part.)"""
+    try: root = ET.fromstring(xml or screen())
+    except ET.ParseError: return None
+    for n in root.iter("node"):
+        if n.get(mark) == "true" and any(words in (c.get("text"), c.get("content-desc")) for c in n.iter("node")): return n
+    return None
+def held(words, mark, xml=None):
+    n = holder(words, mark, xml); m = n is not None and re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds", ""))
+    return tuple(int(m[k]) for k in (1, 2, 3, 4)) if m else None
 def paper(xml=None):
     """The paper as the screen tells it: which strip, how many pins, and where it is."""
     m = re.search(r'content-desc="종이 (\d): 핀 (\d+)개"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml or screen())
@@ -75,8 +87,13 @@ def pid(): return sh(f"pidof {PKG}").strip()
 def sounding():
     """Whether the app has a sound track that is started, by the phone's own account."""
     me = pid(); return bool(me) and any(f"/{me} " in l and "state:started" in l for l in sh("dumpsys audio").splitlines())
-def moving(seconds=.8):
-    a = grab(); time.sleep(seconds); return a != grab()
+def look(at):
+    """The picture of a part of the screen (x0, y0, x1, y1), row by row: the clock and what else the phone shows around the app are left out of it."""
+    raw = adb("exec-out", "screencap", raw=True); w, h = int.from_bytes(raw[0:4], "little"), int.from_bytes(raw[4:8], "little"); head = len(raw) - w * h * 4
+    x0, y0, x1, y1 = (int(v) for v in at); return b"".join(raw[head + (y * w + x0) * 4: head + (y * w + x1) * 4] for y in range(y0, y1, 3))
+def moving(at, seconds=.8):
+    """Whether the paper (its place on the screen is given: it cannot be asked for while the box plays) changes within a moment."""
+    a = look(at); time.sleep(seconds); return a != look(at)
 def start(fresh=False):
     """Starts the box: as it was left, or `fresh` with nothing written down at all (the debug build only). Gives the screen as it came up."""
     sh(f"am force-stop {PKG}")
@@ -92,8 +109,8 @@ adb("install", "-r", DEBUG); sh("logcat -c")
 xml = start(fresh=True); p = paper(xml); shot("1-first")
 check(p["strip"] == 1 and p["pins"] == 14, f"the first time the first strip holds a tune: {p}")
 check(named("연주하기", xml) and not named("멈추기", xml), "the box stands, with the key to set it going")
-check('selected="true"' in node("종이 1", xml) and all(named(f"종이 {n}, 빈 종이", xml) for n in (2, 3, 4)), "four strips, the first on the table and the others empty")
-check('checked="true"' in node("보통", xml) and all(named(w, xml) for w in ("느리게", "빠르게", "곡 상자", "핀 모두 빼기", "놀이 방법")), "its speed and the buttons are there")
+check(holder("종이 1", "selected", xml) is not None and all(named(f"종이 {n}, 빈 종이", xml) for n in (2, 3, 4)), "four strips, the first on the table and the others empty")
+check(holder("보통", "checked", xml) is not None and all(named(w, xml) for w in ("느리게", "빠르게", "곡 상자", "핀 모두 빼기", "놀이 방법")), "its speed and the buttons are there")
 check(all(named(f"{w} 소리 듣기", xml) for w in ("낮은 도", "레", "미", "파", "솔", "라", "시", "높은 도")), "the comb has a tooth a note")
 
 # An empty strip: pins go in where a step and a note cross, and come out again.
@@ -108,19 +125,21 @@ if kept(2): check(kept(2)["pins"] == {(0, 0), (2, 4), (4, 7), (5, 3)}, f"each wh
 tap(find("솔 소리 듣기")); check(pins() == 4, "plucking a tooth by hand changes nothing on the paper"); shot("2-pins")
 # The paper is pushed by hand: nothing is set or taken out by that, and it can be pushed all the way round.
 x, y = cell(8, 3, p); sh(f"input swipe {int(x)} {int(y)} {int(x)} {int(y - 5 * ROW * D)} 600"); time.sleep(1.5)
-check(pins() == 4, "pushing the paper sets no pin"); check(not moving(), "and it stands where it was pushed to"); shot("3-pushed")
+check(pins() == 4, "pushing the paper sets no pin"); check(not moving(p["box"]), "and it stands where it was pushed to"); shot("3-pushed")
+# A stroke across the paper is no tap either.
+x, y = cell(8, 1, p); sh(f"input swipe {int(x)} {int(y)} {int(x + 4 * ROW * D)} {int(y)} 300"); time.sleep(.8); check(pins() == 4, "a stroke across the paper sets no pin")
 
 # It plays: the key becomes the way to stop it, the paper moves, a sound track is going; stopped, the paper is back at its beginning.
 key = find("연주하기"); tap(key); time.sleep(1.5)
-check(moving(), "the paper moves while the box plays"); check(sounding, "a sound track is going while it plays", 4); shot("4-playing")
-tap(cell(9, 5, p)); time.sleep(.5); tap(key)
-check(lambda: named("연주하기"), "the key stops it"); check(not moving(), "the paper stands again")
-check(pins() in (4, 5, 3), "a tap while it plays sets or takes out a pin where the paper is by then")
+check(moving(p["box"]), "the paper moves while the box plays"); check(sounding, "a sound track is going while it plays", 4); shot("4-playing")
+x, y = cell(9, 5, p); sh(f"input swipe {int(x)} {int(y)} {int(x)} {int(y - 4 * ROW * D)} 300"); time.sleep(.5); tap(cell(9, 5, p)); time.sleep(.5); tap(key)
+check(lambda: named("연주하기"), "the key stops it"); check(not moving(p["box"]), "the paper stands again")
+check(pins() in (4, 5, 3), "a stroke along the moving paper does nothing, and a tap sets or takes out one pin where the paper is by then")
 check(lambda: not sounding(), "the sound track is let go once the last note has died away", 8)
 before = pins(); tap(cell(0, 0, p)); check(lambda: pins() == before - 1, "stopped, the paper is back at its beginning: the first step's pin is where it was"); tap(cell(0, 0, p))
 
 # The speed belongs to the strip.
-tap(find("빠르게")); check(lambda: 'checked="true"' in (node("빠르게") or ""), "the speed can be chosen")
+tap(find("빠르게")); check(lambda: holder("빠르게", "checked") is not None, "the speed can be chosen")
 if kept(2): check(kept(2)["speed"] == 2 and kept(1)["speed"] == 1, "and it is this strip's own")
 
 # Taking all the pins out is asked about first.
@@ -140,7 +159,7 @@ if kept(2): check((0, 0) in kept(2)["pins"] and (2, 1) in kept(2)["pins"] and (4
 tap(find("놀이 방법")); xml = screen(); check("칸을 누르면" in xml and named("닫기", xml), "how to play opens"); sh("input keyevent 4"); time.sleep(.6); check(not named("닫기"), "and the back key closes it")
 
 # Kept: closed and opened again, the same strip is on the table with the same pins.
-xml = start(); p = paper(xml); check(p["strip"] == 2 and p["pins"] == 14 and 'selected="true"' in node("종이 2", xml) and named("종이 1", xml), f"what was made is kept: {p}")
+xml = start(); p = paper(xml); check(p["strip"] == 2 and p["pins"] == 14 and holder("종이 2", "selected", xml) is not None and named("종이 1", xml) and holder("보통", "checked", xml) is not None, f"what was made is kept: {p}")
 
 # Out of sight, it is silent: left while it plays, the track stops, and back again the box stands.
 tap(find("연주하기", xml)); check(sounding, "it plays", 4); sh("input keyevent 3"); check(lambda: not sounding(), "left while it plays, it is silent at once", 4)
@@ -151,7 +170,8 @@ def fits(what, width, height):
     xml = start(); p = paper(xml); x0, y0, x1, y1 = p["box"]
     check(0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height and y1 - y0 >= (COMB + 3 * ROW) * D, f"{what}: the paper is on the screen with room for some steps: {p['box']}")
     names = ["종이 1", "종이 2", "종이 3, 빈 종이", "종이 4, 빈 종이", "핀 모두 빼기", "놀이 방법", "곡 상자", "느리게", "보통", "빠르게", "연주하기"]
-    spots = [box(w, xml) for w in names]
+    # (The speeds are measured by the thing that is chosen, not by the letters on it.)
+    spots = [held(w, "checkable", xml) if w in ("느리게", "보통", "빠르게") else box(w, xml) for w in names]
     for w, b in zip(names, spots): check(b and 0 <= b[0] < b[2] <= width and 0 <= b[1] < b[3] <= height and b[2] - b[0] >= 70 and b[3] - b[1] >= 70, f"{what}: {w} is on the screen and large enough to touch: {b}")
     over = [(a, b) for i, (a, s) in enumerate(zip(names, spots)) for b, t in list(zip(names, spots))[i + 1:] if s[0] < t[2] - 2 and t[0] < s[2] - 2 and s[1] < t[3] - 2 and t[1] < s[3] - 2]
     check(not over, f"{what}: none of them lies on another: {over}")
@@ -163,14 +183,14 @@ sh("wm size 1080x1300"); time.sleep(2); fits("short window", 1080, 1300)
 sh("wm size 720x1600"); time.sleep(2); fits("narrow window", 720, 1600)
 sh("wm size reset; settings put system font_scale 1.3"); time.sleep(2); fits("large letters", 1080, 2400)
 sh("settings put system font_scale 1.0")
-log = adb("logcat", "-d", "-t", "4000"); check("no sound: the phone gave no way to play" not in log, "the phone gave the box a way to play")
+log = adb("logcat", "-d", "-t", "4000"); check("no sound: the phone" not in log, "the phone gave the box a way to play")
 
 # The release build: the shrunk app starts with its tune, plays with a sound track going, and stops.
 adb("uninstall", PKG); adb("install", "-r", RELEASE); PKG = "com.jeiel85.oreugol"
 xml = start(); p = paper(xml); check(p["strip"] == 1 and p["pins"] == 14, f"the release build starts with its tune: {p}")
-key = find("연주하기", xml); tap(key); time.sleep(1.5); check(moving(), "the release build plays"); check(sounding, "with a sound track going", 4); shot("9-release")
+key = find("연주하기", xml); tap(key); time.sleep(1.5); check(moving(p["box"]), "the release build plays"); check(sounding, "with a sound track going", 4); shot("9-release")
 tap(key); check(lambda: named("연주하기"), "and stops")
 tap(find("종이 3, 빈 종이")); p = paper(); tap(cell(3, 2, p)); check(lambda: pins() == 1, "a pin can be set in the release build")
-log = adb("logcat", "-d", "-t", "4000"); bad = [l for l in log.splitlines() if "FATAL EXCEPTION" in l or ("AndroidRuntime" in l and "oreugol" in l) or "no sound: the phone gave no way to play" in l]
+log = adb("logcat", "-d", "-t", "4000"); bad = [l for l in log.splitlines() if "FATAL EXCEPTION" in l or ("AndroidRuntime" in l and "oreugol" in l) or "no sound: the phone" in l]
 check(not bad, f"nothing crashed and the sound was there: {bad[:3]}")
 print("all good", flush=True)
