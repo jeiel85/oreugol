@@ -128,13 +128,14 @@ fun Table(book: Book, player: Player, pauses: Int, save: () -> Unit, open: Strin
     val key = ImageBitmap.imageResource(R.drawable.key); val box = ImageBitmap.imageResource(R.drawable.box)
     BoxWithConstraints(Modifier.fillMaxSize().background(GROUND).safeDrawingPadding()) {
         val wide = maxWidth > maxHeight * 1.15f
-        val count = remember(edits, book.current) { strip.count }
+        // (The strip's number is taken out here: a description that only held the book itself would be taken for unchanged when another strip with as many pins is turned to.)
+        val count = remember(edits, book.current) { strip.count }; val page = book.current + 1
 
         val paper: @Composable (Modifier) -> Unit = { m ->
             BoxWithConstraints(m, contentAlignment = Alignment.TopCenter) {
                 val across = minOf(maxWidth, 430.dp)
                 Box(Modifier.width(across).fillMaxHeight().clipToBounds()
-                    .semantics { contentDescription = "종이 ${book.current + 1}: 핀 ${count}개"; stateDescription = if (playing) "연주 중" else "멈춤" }) {
+                    .semantics { contentDescription = "종이 $page: 핀 ${count}개"; stateDescription = if (playing) "연주 중" else "멈춤" }) {
                     val d = LocalDensity.current.density
                     val measurer = rememberTextMeasurer()
                     val numbers = remember(d) { List(STEPS / 2) { measurer.measure("${it + 1}", TextStyle(fontSize = 11.sp, fontWeight = if (it % 4 == 0) FontWeight.Bold else FontWeight.Normal)) } }
